@@ -19,6 +19,7 @@ import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Snapshot
 import app.toque.core.protocol.Mcc
 import app.toque.core.recipes.PermittedSetting
+import app.toque.core.recipes.GuidedStepPolicy
 import app.toque.core.recipes.Portions
 import app.toque.core.time.KitchenTimerList
 import app.toque.core.recipes.Recipe
@@ -452,7 +453,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int) : 
         }
         if (m.program == StepProgram.TURBO) {
             val t = HoldButton(c, tr("Maintenir pour Turbo"), onDown = {
-                a.turboDown(m.accessory)
+                if (!stopped && GuidedStepPolicy.canRun(step, index in reviewed, m)) a.turboDown(m.accessory)
             }, onUp = { a.machine.turboUp() })
             turboBtn = t
             startBtn = t
@@ -467,7 +468,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int) : 
                 a.push(ManualScreen(a, m))
             }, Ui.lp(t = 6))
         }
-        val blocked = violations.isNotEmpty() || (step.needsReview && index !in reviewed)
+        val blocked = !GuidedStepPolicy.canRun(step, index in reviewed, m)
         Ui.setButtonEnabled(startBtn, !blocked)
     }
 
@@ -625,6 +626,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int) : 
         if (stopped) return
         val first = index
         val m = machine(first) ?: return
+        if (!GuidedStepPolicy.canRun(recipe.steps[first], first in reviewed, m)) return
         val series = series(first)
         val job = series ?: m.toJob(tr("Étape %d · %s", first + 1, recipe.title), hotBlendConfirmed = hotBlendOk) ?: return
         val count = series?.phases?.size ?: 1
@@ -671,25 +673,10 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int) : 
      * L'étape [i] continue directement la précédente : un réglage machine seul (pas de texte
      * à suivre, pas de pesée), après une autre étape machine. Le Turbo reste toujours à l'appui.
      */
-    private fun continues(i: Int): Boolean {
-        val s = recipe.steps.getOrNull(i) ?: return false
-        val written = s.machine ?: return false
-        // Réglage tapé sur un téléphone, encore à vérifier : jamais enchaîné, il a sa propre carte. (Un réglage
-        // importé à vérifier s'enchaîne comme avant : la première étape de la série le liste et se vérifie.)
-        if (s.reviewAlone && s.needsReview && i !in reviewed) return false
-        // Réglage adopté à la place d'un réglage refusé : il s'enchaîne ; un refusé non adopté, jamais.
-        val m = machine(i) ?: return false
-        val prev = machine(i - 1) ?: return false
-        return m.program != StepProgram.TURBO && prev.program != StepProgram.TURBO && s.weigh == null &&
-            (s.text.isBlank() || s.text == written.summary) && m.violations().isEmpty()
-    }
+    private fun continues(i: Int): Boolean = GuidedStepPolicy.canContinue(recipe.steps, i, reviewed, adopted)
 
     /** Nombre d'étapes qui s'enchaîneront après l'étape [i]. */
-    private fun chainLength(i: Int): Int {
-        var n = 0
-        while (continues(i + n + 1)) n++
-        return n
-    }
+    private fun chainLength(i: Int): Int = GuidedStepPolicy.chainLength(recipe.steps, i, reviewed, adopted)
 
     override fun onSnapshot(s: Snapshot) {
         showSnapshot(s)
@@ -719,7 +706,6 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int) : 
             seenPhase = s.phaseIndex
             val current = launchedStep + s.phaseIndex.coerceIn(0, launchedCount - 1)
             for (k in launchedStep until current) done += k
-            reviewed += current
             if (current != index) {
                 go(current)
                 return
@@ -731,7 +717,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int) : 
         if (m.program != StepProgram.TURBO && ::startBtn.isInitialized) {
             startBtn.visibility = if (mine && s.state != JobState.FINISHED && s.state != JobState.ABORTED) View.GONE else View.VISIBLE
             if (s.busy && !mine) Ui.setButtonEnabled(startBtn, false)
-            else if (reviewBtn == null && m.violations().isEmpty()) Ui.setButtonEnabled(startBtn, !s.busy)
+            else Ui.setButtonEnabled(startBtn, !s.busy && GuidedStepPolicy.canRun(recipe.steps[index], index in reviewed, m))
         }
         if (!mine && ps != null) {
             if (index in done) {
@@ -756,7 +742,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int) : 
             }
         }
         turboBtn?.let { t ->
-            t.isEnabled = !s.busy || s.turboActive
+            t.isEnabled = GuidedStepPolicy.turboEnabled(recipe.steps[index], index in reviewed, s.busy, s.turboActive, m)
             t.alpha = if (t.isEnabled) 1f else 0.35f
         }
     }
@@ -893,8 +879,6 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int) : 
                 if (index == finished && !stopped) {
                     a.machine.clearFinished()
                     if (index < recipe.steps.size - 1) {
-                        // Étape enchaînée : le réglage a été vu avec la première étape de la série.
-                        if (chain) reviewed += finished + 1
                         go(finished + 1)
                         if (chain) launch()
                     }

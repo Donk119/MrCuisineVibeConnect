@@ -554,6 +554,9 @@ class RecipesScreen(
         val title = Ui.ellipsize(Ui.text(c, "", 18f, Ui.TEXT, Ui.MEDIUM), 2)
         val meta = Ui.ellipsize(Ui.text(c, "", 15f, Ui.TEXT2))
         val star = Icon(c, Icon.Kind.STAR_FILLED, Ui.ACCENT)
+        val mcCommunity = Ui.chip(c, tr("Communauté MC"), color = Ui.ON_ACCENT, bg = Ui.ACCENT, size = 13f).apply {
+            visibility = View.GONE
+        }
         /** « Perso », ou la langue (« DE ») d'une recette venue d'une autre langue. */
         val badge = Ui.text(c, "", 13f, Ui.ON_PHOTO, Ui.MEDIUM).apply {
             setPadding(Ui.u(10), Ui.u(3), Ui.u(10), Ui.u(3))
@@ -569,6 +572,9 @@ class RecipesScreen(
             imageBox.addView(image, Ui.flp())
             imageBox.addView(star, Ui.flp(Ui.u(26), Ui.u(26), Gravity.TOP or Gravity.END).apply { setMargins(0, Ui.u(10), Ui.u(10), 0) })
             imageBox.addView(badge, Ui.flp(Ui.WRAP, Ui.WRAP, Gravity.TOP or Gravity.START).apply { setMargins(Ui.u(10), Ui.u(10), 0, 0) })
+            imageBox.addView(mcCommunity, Ui.flp(Ui.WRAP, Ui.WRAP, Gravity.BOTTOM or Gravity.START).apply {
+                setMargins(Ui.u(10), 0, Ui.u(10), Ui.u(8))
+            })
             imageBox.clipToOutline = true
             imageBox.outlineProvider = object : android.view.ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: android.graphics.Outline) {
@@ -596,6 +602,7 @@ class RecipesScreen(
             if (e.category.isNotBlank()) parts += e.category
             meta.text = parts.joinToString(" · ")
             star.visibility = if (a.app.recipes.isFavorite(e.id)) View.VISIBLE else View.GONE
+            mcCommunity.visibility = if (e.isCommunity) View.VISIBLE else View.GONE
             // Recette de la communauté : sa langue seulement si ce n'est pas celle de l'interface.
             val lang = e.language.substringBefore('-')
             val tag = if (e.source == RecipeSource.USER) tr("Perso")

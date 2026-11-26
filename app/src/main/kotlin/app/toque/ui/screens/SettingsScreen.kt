@@ -354,6 +354,11 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
             a.toast(tr("Pris en compte à la prochaine synchronisation"))
         }), Ui.lp(t = 8, b = 8))
         line(p)
+        p.addView(toggle(tr("Inclure les recettes de la communauté MC"), a.prefs.includeCommunity) {
+            a.prefs.includeCommunity = it
+            a.toast(tr("Pris en compte à la prochaine synchronisation"))
+        }, Ui.lp(t = 8, b = 8))
+        line(p)
         p.addView(toggle(tr("Synchro automatique chaque nuit"), a.prefs.autoSync) { a.prefs.autoSync = it }, Ui.lp(t = 8, b = 8))
         line(p)
         p.addView(toggle(tr("Recettes des autres langues"), a.prefs.foreignRecipes) {

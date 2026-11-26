@@ -10,6 +10,7 @@ import app.toque.core.recipes.Recipe
 import app.toque.core.recipes.RecipeAdjustments
 import app.toque.core.recipes.RecipeCodec
 import app.toque.core.recipes.RecipeFilter
+import app.toque.core.recipes.RecipeImageKey
 import app.toque.core.recipes.RecipeSource
 import app.toque.core.recipes.SearchIndex
 import app.toque.core.recipes.Step
@@ -207,6 +208,78 @@ class RecipeRepoTest {
         Thread.sleep(300)
         // Une liste courte puis l'index complet, une seule fois.
         assertEquals(2, repo.builds.get())
+    }
+
+    @Test fun mcCommunitySurvivesSummaryMigrationLightIndexAndRestart() {
+        val list = listOf(
+            Recipe(id = "web-1", title = "Soupe officielle", steps = listOf(Step("Servir."))),
+            Recipe(id = "web-2", title = "Soupe du voisin", steps = listOf(Step("Servir.")), isCommunity = true),
+            Recipe(id = "toqueapp-3", title = "Soupe Toque", steps = listOf(Step("Servir.")), source = RecipeSource.COMMUNITY),
+        )
+        oldDatabase(list, emptyList(), emptyMap(), emptyMap())
+        // Existing upstream summaries do not contain the MC origin flag and must be rebuilt.
+        SQLiteDatabase.openDatabase(app.getDatabasePath("recettes.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("CREATE TABLE summaries_v${SearchWords.VERSION} (id TEXT PRIMARY KEY, ok INTEGER NOT NULL)")
+            db.execSQL("INSERT INTO summaries_v${SearchWords.VERSION} (id, ok) VALUES ('web-2', 1)")
+        }
+        val before = ownerData()
+        val filter = RecipeFilter(communityOnly = true)
+        for (start in 0..1) {
+            val repo = newRepo()
+            val gate = CountDownLatch(1)
+            repo.beforeFullLoad = { gate.await(20, TimeUnit.SECONDS) }
+            repo.load()
+            try {
+                waitFor("MC light index") { repo.loaded }
+                assertFalse(repo.usedFallback)
+                assertFalse(repo.index.full)
+                assertEquals(listOf("web-2"), ids(repo.index.search("", filter)))
+                assertTrue(repo.index.entry("web-2")!!.isCommunity)
+                assertFalse(repo.index.entry("toqueapp-3")!!.isCommunity)
+            } finally {
+                gate.countDown()
+            }
+            waitFor("MC full index") { repo.index.full }
+            assertEquals(listOf("web-2"), ids(repo.index.search("", filter)))
+            assertTrue(repo.get("web-2")!!.isCommunity)
+            assertEquals(before, ownerData())
+            closeAll()
+        }
+    }
+
+    @Test fun hashedImageCacheAvoidsCollisionsAndKeepsOfficialAndNativeSiteImages() {
+        val repo = newRepo()
+        repo.load()
+        waitFor("image cache scanned") { repo.index.full }
+        val first = "https://mc-web-user-content-cdn.tecpal.com/one/image_thumbnail.jpg"
+        val second = "https://mc-web-user-content-cdn.tecpal.com/two/image_thumbnail.jpg"
+        val official = "https://mc-web-content-cdn.tecpal.com/official/image_thumbnail.jpg"
+        val legacy = java.io.File(repo.imagesDir, "image_thumbnail.jpg").apply { writeBytes(byteArrayOf(1)) }
+        repo.photoSaved(legacy.name)
+        val cached = listOf(first, second, official).associateWith { url ->
+            java.io.File(repo.imagesDir, RecipeImageKey.fileName(url)).apply { writeBytes(byteArrayOf(2)) }
+                .also { repo.photoSaved(it.name) }
+        }
+        assertEquals(cached[first], repo.imageFile(first))
+        assertEquals(cached[second], repo.imageFile(second))
+        assertEquals(cached[official], repo.imageFile(official))
+        cached[official]!!.delete()
+        repo.photoRemoved(cached[official]!!.name)
+        assertEquals(legacy, repo.imageFile(official))
+        assertNull(repo.imageFile("https://mc-web-user-content-cdn.tecpal.com/missing/image_thumbnail.jpg"))
+        assertNull(repo.imageFile("https://unknown.example/image_thumbnail.jpg"))
+        val sitePhoto = java.io.File(repo.imagesDir, "r3-0123456789abcdef.webp").apply { writeBytes(byteArrayOf(3)) }
+        repo.photoSaved(sitePhoto.name)
+        val siteUrl = "https://toqueapp.org/uploads/recipes/${sitePhoto.name}"
+        assertEquals(sitePhoto, repo.imageFile(siteUrl))
+        closeAll()
+        val again = newRepo()
+        again.load()
+        waitFor("restarted image cache scanned") { again.index.full }
+        assertEquals(cached[first], again.imageFile(first))
+        assertEquals(cached[second], again.imageFile(second))
+        assertEquals(sitePhoto, again.imageFile(siteUrl))
+        assertEquals(legacy, again.imageFile(official))
     }
 
     @Test fun favoritesInstantWithoutRebuild() {

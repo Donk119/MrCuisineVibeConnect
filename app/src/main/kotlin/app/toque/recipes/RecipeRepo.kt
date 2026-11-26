@@ -14,6 +14,7 @@ import app.toque.core.recipes.IndexedRecipe
 import app.toque.core.recipes.Recipe
 import app.toque.core.recipes.RecipeAdjustments
 import app.toque.core.recipes.RecipeCodec
+import app.toque.core.recipes.RecipeImageKey
 import app.toque.core.recipes.RecipeSource
 import app.toque.core.robot.RecipeCompat
 import app.toque.core.robot.RobotProfiles
@@ -242,7 +243,7 @@ class RecipeRepo(private val context: Context, private val log: Logbook? = null)
             db.execSQL("CREATE TABLE IF NOT EXISTS $SUMMARIES (id TEXT PRIMARY KEY, ok INTEGER NOT NULL, title TEXT NOT NULL, " +
                 "norm_title TEXT NOT NULL, category TEXT NOT NULL, tags TEXT NOT NULL, minutes INTEGER NOT NULL, image TEXT NOT NULL, " +
                 "machine_steps INTEGER NOT NULL, rating REAL NOT NULL, rating_count INTEGER NOT NULL, language TEXT NOT NULL, " +
-                "source TEXT NOT NULL, head TEXT NOT NULL, body TEXT NOT NULL, robots TEXT NOT NULL)")
+                "source TEXT NOT NULL, head TEXT NOT NULL, body TEXT NOT NULL, robots TEXT NOT NULL, is_community INTEGER NOT NULL)")
             // Toute écriture dans recipes (y compris par une version plus ancienne de Toque) efface la fiche.
             db.execSQL("CREATE TRIGGER IF NOT EXISTS ${SUMMARIES}_ins AFTER INSERT ON recipes BEGIN DELETE FROM $SUMMARIES WHERE id = NEW.id; END")
             db.execSQL("CREATE TRIGGER IF NOT EXISTS ${SUMMARIES}_upd AFTER UPDATE ON recipes BEGIN DELETE FROM $SUMMARIES WHERE id = OLD.id OR id = NEW.id; END")
@@ -329,6 +330,7 @@ class RecipeRepo(private val context: Context, private val log: Logbook? = null)
         v.put("rating_count", e.ratingCount)
         v.put("language", e.language)
         v.put("source", e.source.name)
+        v.put("is_community", if (e.isCommunity) 1 else 0)
         v.put("head", ix.head)
         v.put("body", ix.body)
         v.put("robots", robots)
@@ -341,7 +343,7 @@ class RecipeRepo(private val context: Context, private val log: Logbook? = null)
         v.put("id", id)
         v.put("ok", 0)
         for (k in listOf("title", "norm_title", "category", "tags", "image", "language", "source", "head", "body", "robots")) v.put(k, "")
-        for (k in listOf("minutes", "machine_steps", "rating_count")) v.put(k, 0)
+        for (k in listOf("minutes", "machine_steps", "rating_count", "is_community")) v.put(k, 0)
         v.put("rating", 0.0)
         db.insertWithOnConflict(SUMMARIES, null, v, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -352,7 +354,7 @@ class RecipeRepo(private val context: Context, private val log: Logbook? = null)
      */
     private fun readSummaries(db: SQLiteDatabase, withBody: Boolean): List<IndexedRecipe> {
         val out = ArrayList<IndexedRecipe>()
-        val cols = "rowid, id, title, norm_title, category, tags, minutes, image, machine_steps, rating, rating_count, language, source, head, robots" +
+        val cols = "rowid, id, title, norm_title, category, tags, minutes, image, machine_steps, rating, rating_count, language, source, head, robots, is_community" +
             if (withBody) ", body" else ""
         val robot = " " + RobotProfiles.active.id + " "
         var hidden = 0
@@ -372,8 +374,8 @@ class RecipeRepo(private val context: Context, private val log: Logbook? = null)
                     val e = SearchIndex.Entry(c.getString(1), c.getString(2), c.getString(4),
                         if (tags.isEmpty()) emptyList() else tags.split('\n'), false,
                         SOURCES[c.getString(12)] ?: RecipeSource.IMPORTED,
-                        c.getInt(6), c.getString(7), c.getInt(8), c.getString(3), c.getDouble(9), c.getInt(10), c.getString(11))
-                    out += IndexedRecipe(e, c.getString(13), if (withBody) c.getString(15) else "")
+                        c.getInt(6), c.getString(7), c.getInt(8), c.getString(3), c.getDouble(9), c.getInt(10), c.getString(11), c.getInt(15) != 0)
+                    out += IndexedRecipe(e, c.getString(13), if (withBody) c.getString(16) else "")
                 }
             }
             if (n < CHUNK) break
@@ -883,15 +885,19 @@ class RecipeRepo(private val context: Context, private val log: Logbook? = null)
     fun photosChanged() = notifyChanged()
 
     /**
-     * Fichier de la photo [name] (adresse ou nom), ou null. La synchro du site enregistre le nom nu ;
-     * les photos copiées de l'appli d'origine peuvent avoir un préfixe. Sans accès disque une fois
+     * Fichier de la photo [name] (adresse ou nom), ou null. Les URL MC ont une clé propre ; le CDN
+     * officiel et le site Toque peuvent encore utiliser leur ancien nom nu. Sans accès disque une fois
      * le dossier lu (la grille l'appelle pour chaque case, sur le fil principal).
      */
     fun imageFile(name: String): File? {
         if (name.isBlank()) return null
-        val clean = name.substringAfterLast('/').substringBefore('?')
-        if (clean.isEmpty()) return null
-        val candidates = arrayOf(clean, "large-$clean", "small-$clean")
+        val candidates = ArrayList<String>(4)
+        val remote = name.startsWith("http://", ignoreCase = true) || name.startsWith("https://", ignoreCase = true)
+        if (remote) candidates += RecipeImageKey.fileName(name)
+        if (!remote || RecipeImageKey.allowsLegacyFallback(name) || RecipeImageKey.allowsToqueSiteFallback(name)) {
+            val clean = name.substringAfterLast('/').substringBefore('?')
+            if (clean.isNotEmpty()) candidates += listOf(clean, "large-$clean", "small-$clean")
+        }
         if (imagesScanned) {
             for (c in candidates) if (c in imageNames) return File(imagesDir, c)
             return null
@@ -914,8 +920,8 @@ class RecipeRepo(private val context: Context, private val log: Logbook? = null)
     }
 
     companion object {
-        /** Fiches courtes et mots de recherche ; le numéro suit celui du découpage ([SearchWords.VERSION]). */
-        val SUMMARIES = "summaries_v" + SearchWords.VERSION
+        /** Fiches courtes et mots de recherche ; mc1 ajoute l'origine MC à la version des mots. */
+        val SUMMARIES = "summaries_v" + SearchWords.VERSION + "_mc1"
         /** Origines par nom, pour relire les fiches (une recherche par recette). */
         private val SOURCES = RecipeSource.values().associateBy { it.name }
         /** Lignes lues par requête. */

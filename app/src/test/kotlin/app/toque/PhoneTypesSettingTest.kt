@@ -279,8 +279,8 @@ class PhoneTypesSettingTest {
         assertNotNull(findShown("Puis, enchaînés automatiquement :\n• " + mixe.summary))
     }
 
-    /** Un réglage importé à vérifier, sans texte propre, s'enchaîne toujours : la première étape de la série le liste et se vérifie. */
-    @Test fun anImportedSettingToCheckStillChainsWithItsSeries() {
+    /** Chaque réglage importé doit être vérifié avant de rejoindre une série automatique. */
+    @Test fun everyImportedSettingMustBeReviewedBeforeItCanJoinASeries() {
         start()
         val app = app()
         assertTrue(app.prefs.chainSteps)
@@ -288,9 +288,20 @@ class PhoneTypesSettingTest {
         // Comme une recette Lidl : la troisième étape n'a pour texte que le résumé de son réglage.
         app.recipes.saveUser(soupe.copy(steps = listOf(soupe.steps[0], soupe.steps[1], Step(suite.summary, suite, needsReview = true))))
         waitFor("recette enregistrée") { app.recipes.get(soupe.id)?.steps?.get(2)?.machine == suite }
-        cook(1)
-        assertNotNull(findShown("Puis, enchaînés automatiquement :\n• " + suite.summary))
+        val c = cook(1)
+        assertNull(findShown("Puis, enchaînés automatiquement :\n• " + suite.summary))
         assertNotNull(findShown("J'ai vérifié ce réglage"))
+        buttonOf("J'ai vérifié ce réglage").performClick()
+        idle(3)
+        assertNull(findShown("Puis, enchaînés automatiquement :\n• " + suite.summary))
+        c.onKnob(1)
+        idle(3)
+        assertFalse(buttonOf("Lancer").isEnabled)
+        buttonOf("J'ai vérifié ce réglage").performClick()
+        idle(3)
+        c.onKnob(-1)
+        idle(3)
+        assertNotNull(findShown("Puis, enchaînés automatiquement :\n• " + suite.summary))
     }
 
     /** Une étape déplacée sur le téléphone ne reprend pas la vérification gardée à son nouveau rang. */

@@ -991,5 +991,8 @@
   "%d retirée(s)": "%d entfernt",
   "%d illisible(s)": "%d unlesbar",
   "Déjà à jour": "Bereits aktuell",
-  "Autres": "Weitere"
+  "Autres": "Weitere",
+  "Communauté MC": "MC-Community",
+  "Recette de la communauté MC": "MC-Community-Rezept",
+  "Inclure les recettes de la communauté MC": "MC-Community-Rezepte einbeziehen"
 }

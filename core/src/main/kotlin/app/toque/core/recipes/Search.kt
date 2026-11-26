@@ -156,6 +156,7 @@ data class RecipeFilter(
     val favoritesOnly: Boolean = false,
     val source: RecipeSource? = null,
     val maxMinutes: Int = 0,
+    val communityOnly: Boolean = false,
 )
 
 /**
@@ -175,7 +176,7 @@ object SearchWords {
 
     fun entry(r: Recipe): SearchIndex.Entry =
         SearchIndex.Entry(r.id, r.title, r.category, r.tags, r.favorite, r.source, r.totalMinutes, r.image,
-            r.machineSteps, TextNorm.normalize(r.title), r.rating, r.ratingCount, r.language)
+            r.machineSteps, TextNorm.normalize(r.title), r.rating, r.ratingCount, r.language, r.isCommunity)
 
     fun of(r: Recipe): IndexedRecipe {
         // terme -> poids le plus fort (titre > catégorie/étiquettes > ingrédients > étapes)
@@ -260,6 +261,7 @@ class SearchIndex private constructor(parts: Parts) {
         val ratingCount: Int = 0,
         /** Recette dans une autre langue que celle de l'interface (« de-DE ») ; vide sinon. */
         val language: String = "",
+        val isCommunity: Boolean = false,
     ) {
         /** Modifiable sur place : une étoile touchée ne reconstruit pas l'index. */
         @Volatile var favorite: Boolean = favorite
@@ -411,6 +413,7 @@ class SearchIndex private constructor(parts: Parts) {
         if (f.category.isNotEmpty() && e.category != f.category) return false
         if (f.favoritesOnly && !e.favorite) return false
         if (f.source != null && e.source != f.source) return false
+        if (f.communityOnly && (!e.isCommunity || e.source != RecipeSource.IMPORTED)) return false
         if (f.maxMinutes > 0 && (e.totalMinutes <= 0 || e.totalMinutes > f.maxMinutes)) return false
         return true
     }

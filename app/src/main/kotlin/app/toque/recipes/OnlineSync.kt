@@ -16,6 +16,7 @@ import app.toque.core.recipes.CommunityRecipes
 import app.toque.core.recipes.McCategories
 import app.toque.core.recipes.McOnline
 import app.toque.core.recipes.Recipe
+import app.toque.core.recipes.RecipeImageKey
 import app.toque.core.recipes.UserRecipes
 import app.toque.core.robot.RobotProfiles
 import java.io.ByteArrayOutputStream
@@ -77,6 +78,8 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
     }
 
     private fun run(progress: (String) -> Unit): LidlSync.Report {
+        // Keep this selection stable throughout the run, even if Settings changes meanwhile.
+        val sources = McOnline.sources(prefs.includeCommunity)
         val language = McOnline.recipeLanguage(I18n.code, prefs.recipeLanguage)
         // Recettes destinées au robot choisi (Connect : MC2.0, Smart : MC3.0).
         val device = RobotProfiles.active.lidlDevice
@@ -87,30 +90,40 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
 
         // 1. Liste complète (résumés).
         progress(tr("Liste des recettes…"))
-        val entries = ArrayList<McOnline.Entry>()
+        val own: Catalogue
         try {
-            entries += list(language, device) { page, pages -> progress(tr("Liste des recettes… %d / %d", page, pages)) }
+            own = catalogues(language, device, sources) { page, pages -> progress(tr("Liste des recettes… %d / %d", page, pages)) }
         } catch (e: IOException) {
             return LidlSync.Report(false, tr("Serveur de recettes injoignable : %s", e.message ?: e.toString()))
         }
+        val entries = ArrayList(own.entries)
+        val communityIds = HashSet(own.communityIds)
         if (entries.isEmpty()) return LidlSync.Report(false, tr("Aucune recette reçue du serveur"))
 
         // 1 bis. Option : les recettes qui n'existent pas dans cette langue, prises dans une autre.
         // Si une liste ne vient pas, les recettes étrangères déjà là sont gardées telles quelles.
         var foreignFailed = false
         if (prefs.foreignRecipes) {
-            val others = ArrayList<List<McOnline.Entry>>()
+            val others = ArrayList<Catalogue>()
             for (lang in McOnline.OTHER_LANGUAGES) {
                 if (lang == language) continue
                 try {
-                    others += list(lang, device) { page, pages -> progress(tr("Autres langues (%s)… %d / %d", lang.substringBefore('-'), page, pages)) }
+                    others += catalogues(lang, device, sources, allowEmptyMembers = true) { page, pages -> progress(tr("Autres langues (%s)… %d / %d", lang.substringBefore('-'), page, pages)) }
                 } catch (e: IOException) {
                     log.write("synchro", "liste $lang : ${e.message}")
                     foreignFailed = true
                     break
                 }
             }
-            if (!foreignFailed) entries += McOnline.missingTranslations(entries, others)
+            if (!foreignFailed) {
+                val presentIds = entries.mapTo(HashSet()) { it.apiId }
+                val foreignCommunityIds = others.flatMapTo(HashSet()) { it.communityIds }
+                for (e in McOnline.missingTranslations(entries, others.map { it.entries })) {
+                    if (!presentIds.add(e.apiId)) continue
+                    entries += e
+                    if (e.apiId in foreignCommunityIds) communityIds += e.apiId
+                }
+            }
         }
 
         // 2. Fiches nouvelles ou modifiées ; pour les autres, seuls l'auteur et la note sont mis à jour.
@@ -126,9 +139,12 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
                 throw Stopped()
             }
             val key = e.apiId.toString()
-            if (e.apiId in todoIds || index[key] == e.stamp) continue
+            if (e.apiId in todoIds) continue
             val r = repo.get(McOnline.toqueId(e.apiId)) ?: continue
-            rescored += McOnline.withScore(r, e)
+            val isCommunity = e.apiId in communityIds
+            // Old cached recipes need this metadata even when the API timestamp/score is unchanged.
+            if (index[key] == e.stamp && r.isCommunity == isCommunity) continue
+            rescored += McOnline.withScore(r, e).copy(isCommunity = isCommunity)
             index[key] = e.stamp
             if (rescored.size >= 100) save(rescored, index, indexKey)
         }
@@ -154,7 +170,8 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
             try {
                 val lang = e.language.ifBlank { language }
                 val r = McOnline.parseRecipe(get(McOnline.recipeUrl(e.apiId), lang), if (lang != language) categoryNames else emptyMap())
-                if (r != null) batch += if (lang != language) r.copy(language = lang) else r
+                if (r != null) batch += r.copy(language = if (lang != language) lang else r.language,
+                    isCommunity = e.apiId in communityIds)
                 index[e.apiId.toString()] = e.stamp
                 inARow = 0
             } catch (ex: IOException) {
@@ -177,8 +194,9 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
         val kept = entries.map { it.apiId.toString() }.toHashSet()
         if (foreignFailed) kept += stored.recipes.keys
         val keep = kept.mapNotNull { it.toLongOrNull()?.let(McOnline::toqueId) }.toHashSet()
-        val removes = present.any { it !in keep && !UserRecipes.isUser(it) && !CommunityRecipes.isCommunity(it) && !MealieRecipes.isMealie(it) }
-        repo.removeAllExcept(keep, rebuild = false)
+        val removes = !foreignFailed && present.any { it !in keep && !UserRecipes.isUser(it) && !CommunityRecipes.isCommunity(it) && !MealieRecipes.isMealie(it) }
+        // An optional-language feed failed: keep every existing recipe until all selected lists complete.
+        if (!foreignFailed) repo.removeAllExcept(keep, rebuild = false)
         index.keys.retainAll(kept)
         writeIndex(indexKey, index)
         // Rien d'enregistré ni de retiré : le catalogue en mémoire est déjà le bon. Le recharger prend une
@@ -195,20 +213,61 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
         return LidlSync.Report(true, tr("%d recettes Lidl à jour", n) + note, n)
     }
 
-    /** Liste complète des recettes officielles dans [language] (lève IOException si le site ne répond pas). */
-    private fun list(language: String, device: String, progress: (Int, Int) -> Unit): List<McOnline.Entry> {
+    private class Catalogue(val entries: List<McOnline.Entry>, val communityIds: Set<Long>)
+
+    /** All selected feeds finish before any cached recipe or pruning operation is touched. */
+    private fun catalogues(language: String, device: String, sources: List<McOnline.CatalogueSource>,
+                           allowEmptyMembers: Boolean = false,
+                           progress: (Int, Int) -> Unit): Catalogue {
+        val byId = LinkedHashMap<Long, McOnline.Entry>()
+        val communityIds = HashSet<Long>()
+        for (source in sources) {
+            val feed = list(language, device, source, progress)
+            // A surprising empty selected main feed must not erase previously stored member recipes.
+            // Other languages may legitimately have no member recipes at all.
+            if (feed.isEmpty() && (source == McOnline.CatalogueSource.OFFICIAL || !allowEmptyMembers))
+                throw IOException(tr("Aucune recette reçue du serveur"))
+            for (entry in feed) {
+                // Stable web-<id> identities; official wins if a recipe appears in both feeds.
+                if (byId.containsKey(entry.apiId)) continue
+                byId[entry.apiId] = entry
+                if (source == McOnline.CatalogueSource.MEMBER) communityIds += entry.apiId
+            }
+        }
+        return Catalogue(ArrayList(byId.values), communityIds)
+    }
+
+    /** Complete, consistent pages only: a partial/error list must never cause local deletion. */
+    private fun list(language: String, device: String, source: McOnline.CatalogueSource,
+                     progress: (Int, Int) -> Unit): List<McOnline.Entry> {
         val out = ArrayList<McOnline.Entry>()
+        val ids = HashSet<Long>()
         var page = 1
         var pages = 1
+        var total = 0
         while (page <= pages) {
-            val p = McOnline.parsePage(get(McOnline.listUrl(page, device), language))
-            pages = p.totalPages.coerceIn(1, 1000)
-            out += p.entries
+            val p = try {
+                McOnline.parsePage(get(McOnline.listUrl(page, device, source), language))
+            } catch (e: IllegalArgumentException) {
+                throw IOException("Invalid recipe catalogue for ${source.apiValue}", e)
+            }
+            if (p.currentPage != page) throw IOException("Unexpected recipe page for ${source.apiValue}")
+            if (page == 1) {
+                pages = p.totalPages
+                total = p.total
+            } else if (p.totalPages != pages || p.total != total) {
+                throw IOException("Recipe catalogue changed during pagination: ${source.apiValue}")
+            }
+            for (entry in p.entries) {
+                if (!ids.add(entry.apiId)) throw IOException("Duplicate recipe ID in ${source.apiValue}: ${entry.apiId}")
+                out += entry
+            }
             progress(page, pages)
             checkStop()
             page++
             pause(300)
         }
+        if (ids.size != total) throw IOException("Incomplete recipe catalogue for ${source.apiValue}")
         return out
     }
 
@@ -247,7 +306,7 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
         }
     }
 
-    /** Photo réduite (800 px de large au plus), enregistrée sous le nom de fichier de l'URL. */
+    /** Photo réduite (800 px de large au plus), identifiée par l'URL complète pour éviter les collisions. */
     private fun savePhoto(url: String) {
         val bytes = download(url, emptyMap(), 8 * 1024 * 1024)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -262,7 +321,7 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
             if (scaled !== bmp) bmp.recycle()
             bmp = scaled
         }
-        val name = url.substringAfterLast('/').substringBefore('?')
+        val name = RecipeImageKey.fileName(url)
         val tmp = File(repo.imagesDir, "$name.part")
         FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
         bmp.recycle()

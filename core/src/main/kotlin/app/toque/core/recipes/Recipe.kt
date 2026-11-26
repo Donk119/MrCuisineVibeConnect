@@ -209,6 +209,8 @@ data class Recipe(
     val servingUnit: String = "",
     /** Robots auxquels le site destine la recette (« MC2.0 », « MC3.0 ») ; vide si inconnu (recettes perso). */
     val devices: List<String> = emptyList(),
+    /** Recette publiée par un membre sur monsieur-cuisine.com (distincte de toqueapp.org). */
+    val isCommunity: Boolean = false,
 ) {
     val machineSteps: Int get() = steps.count { it.machine != null }
     val allIngredients: List<Ingredient> get() = ingredients.flatMap { it.items }
@@ -237,6 +239,7 @@ object RecipeCodec {
         "language" to r.language,
         "servingUnit" to r.servingUnit,
         "devices" to r.devices,
+        "isCommunity" to r.isCommunity,
         "ingredients" to r.ingredients.map { g ->
             linkedMapOf(
                 "group" to g.title,
@@ -310,6 +313,7 @@ object RecipeCodec {
             language = m.str("language")?.trim().orEmpty(),
             servingUnit = m.str("servingUnit")?.trim().orEmpty(),
             devices = m["devices"].list().mapNotNull { (it as? String)?.trim()?.takeIf { d -> d.isNotEmpty() } },
+            isCommunity = m.bool("isCommunity") ?: false,
         )
     }
 
@@ -401,6 +405,7 @@ object UserRecipes {
         author = "",
         rating = 0.0,
         ratingCount = 0,
+        isCommunity = false,
         ingredients = r.ingredients.map { g -> g.copy(items = g.items.map { it.copy(originalQty = "") }) },
         steps = r.steps.map { s -> s.copy(weigh = s.weigh?.copy(originalGrams = 0)) },
     )
@@ -410,6 +415,7 @@ object UserRecipes {
         id = if (isUser(r.id)) r.id else ID_PREFIX + RecipeCodec.slug(r.id).take(40),
         source = RecipeSource.USER,
         favorite = false,
+        isCommunity = false,
     )
 
     /** Ce qui empêche d'enregistrer la recette, ou null (voir [RecipeRules.check]). */

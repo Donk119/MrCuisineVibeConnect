@@ -88,6 +88,7 @@ class RecipeScreen(a: MainActivity, val recipe: Recipe) : Screen(a) {
 
         // Auteur et note du site.
         val byline = ArrayList<String>()
+        if (recipe.isCommunity) byline += tr("Recette de la communauté MC")
         val community = recipe.source == RecipeSource.COMMUNITY
         if (recipe.source == RecipeSource.USER) byline += tr("Ma recette")
         else if (recipe.source == RecipeSource.MEALIE) byline += tr("Depuis Mealie")
